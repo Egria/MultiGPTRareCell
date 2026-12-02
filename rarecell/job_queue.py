@@ -126,6 +126,14 @@ def submit(root, project, form):
         raise ValueError("运行目录中缺少 frozen.json")
     if kind in {"pipeline", "prepare", "discover", "annotate"}:
         override = model_overrides(project_model(project))
+        if "gapclust" in form:
+            if form["gapclust"] not in {"yes", "no"} or kind not in {"pipeline", "prepare"} or spec.get("snapshot"):
+                raise ValueError("GapClust 初筛只适用于新快照")
+            override.setdefault("prepare", {})["gapclust"] = form["gapclust"] == "yes"
+        if "routed_gap_evidence" in form:
+            if form["routed_gap_evidence"] not in {"yes", "no"} or kind not in {"discover", "pipeline"} or mode != "A3_routed":
+                raise ValueError("步长证据适用于 A3_routed 发现")
+            override["routed_gap_evidence"] = form["routed_gap_evidence"] == "yes"
         if workers is not None:
             override["routed_workers"] = workers
         for field, section in (("model", "provider"), ("annotation_model", "annotation")):

@@ -20,6 +20,7 @@ TOOLS = {
     "survey": "genes; returns detection count, positive expression quantiles at 10/50/75/90/95/99/100% and positive Otsu split.",
     "views": "rules (1..12), genes; returns group sizes and [in detected, in mean, outside detected, outside mean] per gene.",
     "markers": "rule, optional exclude genes and limit (1..40); genome-wide mean expression differences and detection fractions.",
+    "gap_boundary": "rule (draft), optional core_rule (a narrower expression rule); local distance-step ranks, agreement, flank markers and counts.",
 }
 FREEZE = (
     "rule (null for abstention), support (0..100), reason, kind (lineage or state). "
@@ -106,6 +107,11 @@ class RoutedDiscovery:
         rec = dict(
             candidate_id=cid, guide_label=guide, reliability=reliability, reason=required_text(row, "reason")
         )
+        if self.ctrl.manifest.get("prepare", {}).get("gapclust"):
+            coherence = row.get("membership_support", "uncertain")
+            if coherence not in ("supported", "uncertain", "contradicted"):
+                raise ValueError("Invalid candidate membership_support")
+            rec["membership_support"] = coherence
         self.s.put("SeedRoute", cid, rec)
 
     def jobs(self):
@@ -133,7 +139,7 @@ class RoutedDiscovery:
             for ann in self.ctrl.labels.get(cid, {}).values():
                 if ann.get("status") == "annotated":
                     nominate(ann.get("label"), cid, 2)
-            if not supported:
+            if not supported or ("membership_support" in row and len(self.ctrl.candidate(cid)["members"]) > 1):
                 anchored.append(dict(id="seed/" + cid, kind="seed", name=guide, parents=[cid], priority=1))
         for result in self.s.all("RouteFreeze"):
             if result["job"].startswith("seed/") and result.get("candidate_id"):
@@ -162,6 +168,11 @@ class RoutedDiscovery:
             },
             instruction="Audit each individual seed against its RNA markers and proposed names. Use biological knowledge. A concrete alternative can be worth a whole-data search even when its seed is unreliable.",
         )
+        group_review = self.ctrl.manifest.get("prepare", {}).get("gapclust")
+        if group_review:
+            context["actions"]["route_seeds"] += " Include membership_support (supported|uncertain|contradicted) independently of the name."
+            context["instruction"] = ("Audit each candidate once. Judge whether its members cohere and whether its name is credible separately. "
+                                      "An unknown name may retain coherent members. Multiple sources or repeated RNA gap evidence are not independent votes.")
         for cid in pending[: self.ctrl.budget["seed_review_batch_size"]]:
             c = self.ctrl.candidate(cid)
             seeds.append(
@@ -171,6 +182,12 @@ class RoutedDiscovery:
                     annotations=self.ctrl.current_label(cid).get("sources", []),
                 )
             )
+            if group_review:
+                card = seeds[-1]
+                card.update(n_members=len(c["members"]), sources=[
+                    {k: s[k] for k in ("kind", "view", "resolution", "native_group", "size", "anchor", "evidence_ref") if k in s}
+                    for s in c["sources"]])
+                card["structure"] = {v: r.get("within_fraction") for v, r in c.get("structure", {}).items()}
             if len(json_bytes(context)) > self.ctrl.budget["context_bytes"] - 512 and len(seeds) > 1:
                 seeds.pop()
                 break
@@ -251,6 +268,11 @@ class RoutedDiscovery:
             )
         if scopes:
             context["scopes"] = {k: len(v) for k, v in scopes.items()}
+        if self.ctrl.cfg.get("routed_gap_evidence"):
+            context["instruction"] += (" Inspect the multi-anchor RNA gap in views or gap_boundary before freezing. "
+                                       "Peaks and their flank markers reuse RNA; an uncertain check does not exclude any member.")
+        else:
+            context["actions"].pop("gap_boundary")
         if job["kind"] == "seed":
             seed = job["parents"][0]
             retrieval = self.s.get("RouteRetrieval", seed)
@@ -269,8 +291,12 @@ class RoutedDiscovery:
                 annotations=self.ctrl.current_label(seed).get("sources", []),
             )
         context["history"] = list(history)
+        if self.ctrl.cfg.get("routed_gap_evidence") and history and history[-1].get("request", {}).get("action") == "boundary_preview":
+            # Keep the latest explicit review visible even when old exchanges are trimmed.
+            context["pending_boundary"] = context["history"].pop()
         context["remaining_queries"] = max(
-            0, self.ctrl.budget["queries_per_route"] - sum("query_key" in h for h in history)
+            0, self.ctrl.budget["queries_per_route"] - sum(
+                "query_key" in h and h.get("request", {}).get("action") != "boundary_preview" for h in history)
         )
         if not context["remaining_queries"]:
             context["actions"] = {k: v for k, v in context["actions"].items() if k not in TOOLS}
@@ -286,7 +312,7 @@ class RoutedDiscovery:
         )
 
     def pending_seeds(self):
-        return sorted(set(self.ctrl.seed_ids) - {r["candidate_id"] for r in self.s.all("SeedRoute")})
+        return sorted(self.ctrl.routed_candidate_ids - {r["candidate_id"] for r in self.s.all("SeedRoute")})
 
     def next_task(self):
         pending = self.pending_seeds()
@@ -323,6 +349,7 @@ class RoutedDiscovery:
             "survey": ("genes",),
             "views": ("rules", "genes"),
             "markers": ("rule", "exclude", "limit"),
+            "gap_boundary": ("rule", "core_rule"),
             "freeze": ("rule",),
         }
         query = {k: req[k] for k in fields[op] if k in req}
@@ -335,11 +362,19 @@ class RoutedDiscovery:
             query=query,
             scopes={k: fingerprint(v) for k, v in scopes.items()},
         )
+        refs = []
+        if self.ctrl.cfg.get("routed_gap_evidence") and op in ("views", "gap_boundary", "freeze"):
+            from .gap_boundary import METHOD
+            if "seed" in scopes:
+                for cid in self.ctrl.by_set.get(fingerprint(sorted(scopes["seed"])), ()):
+                    refs.extend(s["evidence_ref"] for s in self.ctrl.candidate(cid)["sources"] if s["kind"] == "gapclust")
+            refs = sorted(set(refs))
+            canonical.update(gap_method=METHOD, nomination_refs=refs)
 
         def compute():
             if self.engine is None:
                 self.engine = ExpressionSearch(self.ctrl)
-            return self.engine.measure(query, scopes)
+            return self.engine.measure(query, scopes, refs) if "gap_method" in canonical else self.engine.measure(query, scopes)
 
         result, key = self.s.query(canonical, self.ctrl.query_limit, compute)
         return result, key
@@ -377,6 +412,11 @@ class RoutedDiscovery:
         cid = None
         if members:
             sh = fingerprint(sorted(members))
+            if self.ctrl.cfg.get("routed_gap_evidence"):
+                roots = {r for p in job["parents"] for r in self.ctrl.candidate(p)["roots"]}
+                roots.update(self.ctrl.by_set.get(sh, ()))
+                note["gap_nomination_refs"] = sorted({s["evidence_ref"] for root in roots
+                                                      for s in self.ctrl.candidate(root)["sources"] if s["kind"] == "gapclust"})
             ref = self.s.result_ref(key)
             refs = [ref] + [
                 self.s.result_ref(r["exchange"]["query_key"])
@@ -509,6 +549,20 @@ class RoutedDiscovery:
                 members = result["members"]
                 if members and job["kind"] == "seed" and set(members).isdisjoint(scopes.get("retrieved", scopes["seed"])):
                     raise ValueError("Anchored claim must overlap the seed or its retrieved cells")
+                if members and "gap_boundary" in result:
+                    # Reuse the freeze measurement and budget slot. A previously unseen draft gets
+                    # one review turn in which the agent may retain, revise, or withdraw it.
+                    reviewed = ctx["history"] + ([ctx["pending_boundary"]] if "pending_boundary" in ctx else [])
+                    seen = any((h["request"]["action"] == "views" and req["rule"] in h["request"]["rules"])
+                               or (h["request"]["action"] in ("boundary_preview", "gap_boundary")
+                                   and h["request"]["rule"] == req["rule"]) for h in reviewed)
+                    if not seen:
+                        exchange = dict(request=dict(action="boundary_preview", rule=req["rule"]),
+                                        response=result["gap_boundary"], query_key=key)
+                        with self.s.transaction():
+                            self.s.put("RouteExchange", mid, dict(job=job["id"], exchange=exchange))
+                            self.complete_turn(mid, dict(action="boundary_preview", query_key=key))
+                        return
             with self.s.transaction():
                 receipt = self.freeze(job, req, members, key, mid)
                 self.complete_turn(mid, receipt)

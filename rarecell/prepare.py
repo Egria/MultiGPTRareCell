@@ -16,6 +16,8 @@ import numpy as np
 from scipy import sparse
 
 from .data import canonical, digest, file_sha, read_dataset, write_tsv
+from .gapclust import nominate as gapclust_nominate
+from .contrast_panels import positive_markers
 from .views import (gini_pca, neighbours, projection, python_graph,
                     run_r, seurat_graph, seurat_pca)
 
@@ -24,7 +26,7 @@ NAMES = ("V_HVG", "V_GINI", "V_LINEAR", "V_TENSOR2")
 DEFAULTS = dict(views=list(NAMES[:3]), graph_backend="seurat", seed=1009, resolutions=[0.4, 1.0],
                 k=15, n_features=1000, n_pcs=30, linear_dim=128, tensor_dim=256, chunk_cells=256,
                 target_sum=10000., markers=12, outlier_mad=3.5, local_cosine=.90, local_pairs=64,
-                scale_max_bytes=536870912, rscript="Rscript", r_timeout=7200)
+                scale_max_bytes=536870912, rscript="Rscript", r_timeout=7200, gapclust=False, gapclust_k=200)
 MARKER_FIELDS = ["resolution","group_id","gene_id","symbol","avg_log2FC","pct.1","pct.2","p_val","p_val_adj"]
 FAILURES = (ValueError, RuntimeError, OSError, ImportError, subprocess.TimeoutExpired,
             ArithmeticError, np.linalg.LinAlgError)
@@ -35,6 +37,8 @@ def config(cfg):
     if set(options) - DEFAULTS.keys():
         raise ValueError(f"unknown prepare parameters: {sorted(set(options) - DEFAULTS.keys())}")
     p = {**DEFAULTS, **options}
+    if type(p["gapclust"]) is not bool or type(p["gapclust_k"]) is not int or p["gapclust_k"] < 5:
+        raise ValueError("gapclust must be boolean and gapclust_k an integer of at least 5")
     if not p["views"] or not set(p["views"]).issubset(NAMES) or len(set(p["views"])) != len(p["views"]):
         raise ValueError("select unique, recognized views")
     for key in ("seed","k","n_features","n_pcs","linear_dim","tensor_dim","chunk_cells","markers","scale_max_bytes","r_timeout"):
@@ -57,7 +61,7 @@ def blocked(exc):
     return {"status": "blocked", "reason": f"{type(exc).__name__}: {exc}"}
 
 
-def marker_cards(ds, ids, background, total, all_detected, limit):
+def marker_cards(ds, ids, background, total, all_detected, limit, positive_only=False):
     if background is None and len(ids) == len(ds.cells):
         return []
     inside = ds.x[ids]
@@ -71,6 +75,9 @@ def marker_cards(ds, ids, background, total, all_detected, limit):
         n, so, do = len(background), np.asarray(other.sum(axis=0)).ravel(), other.getnnz(axis=0)
     else:
         return []
+    if positive_only:
+        ix = np.flatnonzero(si > 0)
+        return positive_markers(ds.genes, ix, si[ix]/len(ids), so[ix]/n, di[ix]/len(ids), do[ix]/n, limit)
     effect = si/len(ids) - so/n
     rank = np.lexsort((np.arange(len(effect)), -abs(effect)))
     return [dict(gene_id=ds.genes[j]["gene_id"], symbol=ds.genes[j].get("symbol",""),
@@ -114,7 +121,8 @@ class Pool:
                 item["marker_status"] = "no_expression"
                 item["markers"] = []
             else:
-                item["markers"] = marker_cards(ds,idx,bg,total,detection,limit)
+                gap_group = any(s["kind"] == "gapclust" for s in item["sources"])
+                item["markers"] = marker_cards(ds, idx, bg, total, detection, 10 if gap_group else limit, gap_group)
                 item["marker_status"] = "ok" if item["markers"] else "no_contrast"
             yield item
 
@@ -239,7 +247,7 @@ def seurat_markers(ds, rows, cfg, work, dest):
 def build(dataset, out, cfg, work):
     start = time.monotonic()
     start_cpu = os.times()
-    ds = read_dataset(dataset, cfg["target_sum"])
+    ds = read_dataset(dataset, cfg["target_sum"], retain_linear=cfg["gapclust"])
     p = out/"views"
     p.mkdir()
     (out/"seurat").mkdir()
@@ -293,6 +301,11 @@ def build(dataset, out, cfg, work):
             stages[name+"_graph"]={"status":"ok","informative":len(valid),"degenerate":len(valid)<2}
         except FAILURES as exc:
             stages[name+"_graph"]=blocked(exc)
+    if cfg["gapclust"]:
+        try:
+            stages["gapclust"] = gapclust_nominate(ds, pool, cfg, work, version)
+        except FAILURES as exc:
+            stages["gapclust"] = blocked(exc)
     # If no graph was available, unknown membership remains individually traceable.
     covered = {c for v in pool.candidates.values() for c in v["members"]}
     for i,cell in enumerate(pool.cells):
@@ -326,6 +339,8 @@ def build(dataset, out, cfg, work):
                "subprocess_cpu_seconds":cpu.children_user+cpu.children_system-start_cpu.children_user-start_cpu.children_system}
     module = Path(__file__).parent
     sources = {key:file_sha(module/key) for key in ("prepare.py","data.py","views.py","r/seurat.R")}
+    if cfg["gapclust"]:
+        sources.update({key: file_sha(module/key) for key in ("gapclust.py", "r/gapclust.R", "contrast_panels.py")})
     manifest={"schema":"rarecell.snapshot.v1","method_version":"prepare-1.0.0","data_version":version,
               "views":done,"n_cells":ds.x.shape[0],"n_genes":ds.x.shape[1],"nnz":ds.x.nnz,
               "zero_expression":int(sum(~valid_counts)),"layer":ds.info["layer"],

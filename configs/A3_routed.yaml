@@ -1,4 +1,7 @@
 mode: A3_routed
+prepare:
+  gapclust: true
+routed_gap_evidence: true
 # Global ceilings for the complete experiment, including individual seed reviews.
 budget:
   max_agent_turns: 800

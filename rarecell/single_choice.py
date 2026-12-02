@@ -5,6 +5,7 @@ import numpy as np
 
 from .config import fingerprint
 from .lineage_review import ModuleVotes, relationships
+from .gap_boundary import STATES
 
 DIRECT_MODES = frozenset(("biology", "cross_fitted_modules"))
 
@@ -145,7 +146,7 @@ def _panel_values(x, gene_index, spec):
     return np.stack(scores, axis=1), missing
 
 
-def measure(x, cells, gene_index, groups, specs, focus=None):
+def measure(x, cells, gene_index, groups, specs, focus=None, *, gap=None, cores=None):
     """Return pair-wise numerical evidence plus compact feedback for isolated biological review."""
     measured_panels = {}
     pairs = []
@@ -162,6 +163,11 @@ def measure(x, cells, gene_index, groups, specs, focus=None):
         bio = left["reliable"] and right["reliable"]
         keep = np.arange(len(shared)) if focus is None else np.flatnonzero(focus[shared])
         pair = dict(key=key, groups=(left["id"], right["id"]), rows=shared[keep], geometry=geometry[keep], named=bio)
+        if gap is not None:
+            assessed = [gap.assess(cores[g["id"]], pair["rows"], g.get("gap_nomination_refs", ()))
+                        for g in (left, right)]
+            pair["gap_sides"] = [item[0] for item in assessed]
+            pair["gap_states"] = list(zip(assessed[0][1], assessed[1][1]))
         pairs.append(pair)
         if not bio:
             continue
@@ -217,6 +223,12 @@ def measure(x, cells, gene_index, groups, specs, focus=None):
                             for pat, ix in sorted(bins.items())})
         if overrides:
             card["pair_specific_panels"] = overrides
+        if gap is not None:
+            card["gap_sides"] = pair["gap_sides"]
+            states = [(STATES[a], STATES[b]) for a,b in pair["gap_states"]]
+            card["gap_profiles"] = dict(Counter("/".join(s) for s in states))
+            if len(keep) <= 12:
+                card["gap_cells"] = {str(j): list(s) for j,s in enumerate(states)}
         if len(keep) <= 12:
             card["cells"] = {str(j): [patterns[j], rounded(magnitudes[0][j]), rounded(magnitudes[1][j])]
                            for j in range(len(keep))}
@@ -274,12 +286,19 @@ def choose(cells, groups, pairs, rules, ancestors=None, fallback_log=None, focus
                 module_votes.append(dict(cell_id=cells[i], log_ratio_difference=float(gap), prior_action=action))
                 action = "left" if gap > 0 else "right"
             tie = abs(geo - .5) <= 1e-12
+            step_choice = None
+            if action == "geometry" and tie and "gap_states" in p:
+                step_choice = {(1, 2): "left", (2, 1): "right"}.get(p["gap_states"][j])
+                if step_choice:
+                    action = step_choice
             left = action == "left" or (action == "geometry" and (geo > .5 or (tie and a < b)))
             winner = a if left else b
             tally[i][winner][0] += 1
             tally[i][a][1] += geo
             tally[i][b][1] += 1 - geo
             mode = "biology" if action != "geometry" else ("stable_id_tie" if tie else "geometry")
+            if step_choice:
+                mode = "gap_boundary"
             if shadowed.get(i):
                 redo[i].append((a, b, winner, geo))
             record = [cells[i], winner, "cross_fitted_modules" if use_module else mode, round(float(geo), 4)]
@@ -288,6 +307,9 @@ def choose(cells, groups, pairs, rules, ancestors=None, fallback_log=None, focus
             outcomes.append(record)
             counts[mode] += 1
         record = dict(pair=p["key"], route="named" if p["named"] else "blind", counts=dict(counts), outcomes=outcomes)
+        if "gap_states" in p:
+            record["gap_sides"] = p["gap_sides"]
+            record["gap_cells"] = {cells[i]: [STATES[a], STATES[b]] for i, (a,b) in zip(p["rows"], p["gap_states"])}
         if module_votes:
             record["module_votes"] = module_votes
         audit.append(record)

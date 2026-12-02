@@ -167,20 +167,30 @@ def _jobs(snapshot, manifest, settings):
             "contract_sha256": _digest(CONTRACT), "snapshot_hash": manifest["snapshot_hash"],
             "data_version": manifest["data_version"], "settings": settings, "system_prompt": system_prompt,
             "tissue": " ".join(str(manifest.get(k) or "") for k in ("species", "tissue")).strip()}
-    if _uses_contrasts(settings):
+    contrast = _uses_contrasts(settings)
+    jobs, skipped = [], []
+    gap_ids = set()
+    if contrast or manifest.get("stages", {}).get("gapclust", {}).get("n_groups"):
         # A global row is byte-identical to the global half of a historical dual run.
         # Keep the executed job identity (including the R bridge) so its receipt can be reused.
-        head["settings"] = {k: v for k, v in settings.items() if k != "include_singletons"}
-        head["settings"].pop("panel_mode", None)
-        head["settings"]["dual_backgrounds"] = True
-        return contrast_panels.jobs(snapshot, manifest, settings, head)
+        contrast_head = dict(head, settings={k: v for k, v in settings.items() if k not in ("include_singletons", "panel_mode")})
+        contrast_head["settings"]["dual_backgrounds"] = True
+        if contrast:
+            return contrast_panels.jobs(snapshot, manifest, settings, contrast_head)
+        # Keep legacy Seurat-DE and seed panels for every candidate without a native nomination.
+        native_settings = dict(settings, panel_mode="global", include_singletons=False)
+        jobs, skipped = contrast_panels.jobs(snapshot, manifest, native_settings, contrast_head, only_gap=True)
+        gap_ids = {row["candidate_id"] for job in jobs for row in job["groups"]}
+        gap_ids.update(row["candidate_id"] for row in skipped)
     candidates, markers = ({}, {}) if _partition_issue(manifest) else _groups(snapshot)
     include = settings.get("include_singletons", False)
     # Preserve the exact historical partition job and its content-addressed receipt.
     partition_settings = {k: v for k, v in settings.items() if k != "include_singletons"}
     head["settings"] = partition_settings
-    by_resolution, skipped = defaultdict(list), []
+    by_resolution = defaultdict(list)
     for key, info in sorted(candidates.items()):
+        if info["candidate_id"] in gap_ids:
+            continue
         rows = markers[key]
         ranked = sorted([r for r in rows if float(r["avg_log2FC"]) > 0],
                         key=lambda r: (float(r["p_val_adj"]), -float(r["avg_log2FC"]), r["gene_id"]))
@@ -193,7 +203,6 @@ def _jobs(snapshot, manifest, settings):
                                 reason="singleton" if info["n_members"] == 1 else "no_positive_markers"))
         else:
             by_resolution[key[0]].append(group)
-    jobs = []
     for res, group_list in sorted(by_resolution.items()):
         # Exact batch composition/order affects the upstream prompt and cache key.
         size = settings["batch_size"]
@@ -329,7 +338,7 @@ def _run(snapshot, out, cfg, manifest, reuse=None):
         return finish([], "blocked", detail=cfg_error)
     contrast = _uses_contrasts(settings)
     issue = _issue(manifest, settings)
-    if issue and not settings.get("include_singletons"):
+    if issue and not settings.get("include_singletons") and not manifest.get("stages", {}).get("gapclust", {}).get("n_groups"):
         return finish([], "blocked", detail=issue)
     jobs, skipped = _jobs(snapshot, manifest, settings)
     if not jobs and not (contrast and skipped):

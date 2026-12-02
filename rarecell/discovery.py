@@ -306,6 +306,15 @@ class Controller:
     def seed_ids(self):
         return {r["candidate_id"]: r["id"] for r in self.state.all("Seed")}
 
+    @cached_property
+    def routed_candidate_ids(self):
+        ids = set(self.seed_ids)
+        if self.manifest.get("prepare", {}).get("gapclust"):
+            ids.update(c["id"] for c in self.candidates.values() if c["initial"] and any(
+                s["kind"] == "gapclust" or (s["kind"] == "partition" and s.get("view") == "V_HVG")
+                for s in c["sources"]))
+        return ids
+
     @property
     def query_limit(self):
         dedicated = len(self.seed_ids) + len(self.state.all("ConflictQuerySlot")) if self.exhaustive else 0
@@ -608,7 +617,7 @@ class Controller:
         return sorted(set(members))
 
     def expansion_depth(self, candidate, roots, depths):
-        if self.routed and candidate["id"] in self.seed_ids and candidate["initial"]:
+        if self.routed and candidate["initial"] and candidate["id"] in self.routed_candidate_ids:
             # An independent seed gets its own first retrieval. Older checkpoints
             # already record exact anchor/query pairs, even when roots were shared.
             return len({row["query_key"] for row in self.state.all("Investigation")

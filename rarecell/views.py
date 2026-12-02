@@ -181,7 +181,7 @@ def run_r(mode, work, cfg, *args):
     r = shutil.which(command)
     if not r:
         raise RuntimeError(f"Rscript executable not found: {command}")
-    script = Path(__file__).resolve().parent / "r" / "seurat.R"
+    script = Path(__file__).resolve().parent / "r" / ("gapclust.R" if mode == "gapclust" else "seurat.R")
     command = [r, "--vanilla", str(script), mode, str(work), *map(str, args)]
     # R process sees its own configured environment, independent of discovery-provider secrets.
     try:
@@ -209,7 +209,8 @@ def run_r(mode, work, cfg, *args):
         if value and value.strip():
             messages.append(f"{label}: {value.strip()[-1600:]}")
     output = "\n".join(messages) or "R emitted no diagnostic output"
-    raise RuntimeError(f"Seurat {mode}: {detail}\n{output}")
+    backend = "GapClust" if mode == "gapclust" else "Seurat"
+    raise RuntimeError(f"{backend} {mode}: {detail}\n{output}")
 
 
 def seurat_pca(ds, cfg, work, dest, output):

@@ -45,7 +45,7 @@ def measured_rules(route, claims):
     return [records[k] for k in sorted(records)]
 
 
-def review_options(expr, groups, claims, queries, owners, review_batches, limit):
+def review_options(expr, groups, claims, queries, owners, review_batches, limit, *, gap=None, cores=None):
     """Approve an exact former hit set or identified members; defer by default."""
     from_job = {c["job"]: c for c in claims}
     by_parent = {cid: g for g in groups for cid in g["parents"]}
@@ -90,6 +90,11 @@ def review_options(expr, groups, claims, queries, owners, review_batches, limit)
                           examples=new[:12], membership_sha256=fingerprint(sorted(new)))
         if cell_high and expression:
             cards[key]["addition_high_genes"] = cell_high
+        if gap is not None:
+            from .gap_boundary import STATES
+            gap_card, positions = gap.assess(cores[g["id"]], np.flatnonzero(additional), g.get("gap_nomination_refs", ()))
+            gap_card["examples"] = {c: STATES[int(v)] for c,v in zip(new[:12], positions[:12])}
+            cards[key]["gap_boundary"] = gap_card
         members[key] = np.packbits(additional)
     indices = {c:i for i,c in enumerate(expr.cells)}
     def is_eligible(key, cell):

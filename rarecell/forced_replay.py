@@ -13,6 +13,7 @@ from .finalize import jsonlines, tsv
 from .forced_routing import adjudicate
 from .prepare import verify_snapshot
 from .single_choice import apply_direct_votes
+from .gap_boundary import METHOD as GAP_METHOD
 
 
 def replay(source, snapshot, dataset, book_path, out, cfg, *, direct_votes=False, membership_policy=None):
@@ -28,6 +29,9 @@ def replay(source, snapshot, dataset, book_path, out, cfg, *, direct_votes=False
     if membership_policy not in ("single", "multiple"):
         raise ValueError("Expected single or multiple membership policy")
     version = book.get("version", 1)
+    gap_method = book.get("gap_method")
+    if gap_method is not None and (version != 2 or gap_method != GAP_METHOD):
+        raise ValueError("Unsupported archived gap evidence method")
     if version not in (1, 2):
         raise ValueError("Unsupported forced review book version")
     policy = book.get("ownership_policy", "aggregate_wins")
@@ -85,7 +89,8 @@ def replay(source, snapshot, dataset, book_path, out, cfg, *, direct_votes=False
         claims = [dict(row, members=sorted(members[row["candidate_id"]]))
                 for row in read_lines(source / "route_claims.jsonl") if row.get("candidate_id") and row["kind"] == "lineage"]
         ctrl = SimpleNamespace(snapshot=snap, snapshot_hash=summary["snapshot_hash"], manifest=manifest,
-                             genes=rows(snap / "genes.tsv"), cells=cells, budget=cfg["budget"])
+                             genes=rows(snap / "genes.tsv"), cells=cells, budget=cfg["budget"],
+                             cfg={"routed_gap_evidence": gap_method is not None})
         returned = {}
         def answer(ctx, validate):
             if version == 2:
@@ -113,6 +118,8 @@ def replay(source, snapshot, dataset, book_path, out, cfg, *, direct_votes=False
             if fingerprint(queries) != book["evidence_queries_sha256"]:
                 raise ValueError("Measured rule ledger differs from archived source")
         result = adjudicate(ctrl, claims, answer, queries, version, direct_votes=(policy == "direct_votes"))
+        if gap_method and fingerprint(result["pair_votes"]) != book.get("pair_votes_sha256"):
+            raise ValueError("Gap evidence differs from archived adjudication")
         returned = result["measurements"] if version == 2 else returned
         if (fingerprint(returned) != book["measurements_sha256"]
                 or fingerprint(result["frozen_claims"]) != book["members_sha256"]):

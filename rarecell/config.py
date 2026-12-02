@@ -59,7 +59,9 @@ def validate_settings(cfg):
         raise ValueError("Multiple memberships require A3_routed")
     if "routed_workers" in cfg:
         validate_routed_workers(cfg["routed_workers"], cfg.get("mode"))
-    if set(cfg) - {"potential_names", "exhaustive_seed_review", "routed_conflict_policy", "routed_workers"} != {"mode", "prepare", "search", "budget", "provider", "annotation"}:
+    if type(cfg.get("routed_gap_evidence", False)) is not bool:
+        raise ValueError("routed_gap_evidence must be true or false")
+    if set(cfg) - {"potential_names", "exhaustive_seed_review", "routed_conflict_policy", "routed_workers", "routed_gap_evidence"} != {"mode", "prepare", "search", "budget", "provider", "annotation"}:
         raise ValueError("Unknown or missing top-level configuration section")
     for name, fields in names.items():
         section = cfg[name]

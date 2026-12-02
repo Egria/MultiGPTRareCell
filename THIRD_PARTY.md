@@ -7,6 +7,7 @@
 | [OntoAnno](https://github.com/yrsong001/OntoAnno/tree/ceda74c7d74af67a02093b07dd87623d846a59fe) | 2.0.0，commit `ceda74c7d74af67a02093b07dd87623d846a59fe`，MIT | 已实际检出源码并核对 DESCRIPTION、NAMESPACE、R/preprocess.R、R/cluster_anno.R、R/llm.R、R/score.R。调用作者 `gptcelltype` 和 `map_celltypes_to_cl`。R 进程只处理已有 marker。 |
 | [GPTAnno 历史地址](https://github.com/yrsong001/GPTAnno) | 检查时 HEAD 与上行 commit 相同 | 同一作者代码的一条旧入口。仅安装一个 R 包。方法背景参见[作者预印本](https://pmc.ncbi.nlm.nih.gov/articles/PMC12687786/)。 |
 | [Seurat](https://github.com/satijalab/seurat/tree/v5.3.0) | 5.3.0，commit `9938d61b484bfc7203cda1bde0e0a8d3540d038b`，MIT | 从官方 R 实现获取 HVG、PCA、FindNeighbors 的 SNN 和 FindClusters 的 Leiden、FindMarkers 的组际 marker。代码与选择参数见 `rarecell/r/seurat.R`。 |
+| [GapClust](https://github.com/fabotao/GapClust/tree/bdec2ad21a8791b85315588d94e2e5537def146f) | 0.1.0，commit `bdec2ad21a8791b85315588d94e2e5537def146f`，包声明 GPL-3 | 可选初筛调用作者的 `GapClust::GapClust`。桥接层去除全零行列，将线性表达按中位文库大小缩放，保留作者返回的完整成员。每个候选的正向 marker 和后续多锚点边界摘要由本项目计算。 |
 | [GiniClust3](https://github.com/rdong08/GiniClust3/tree/a58d0c886cde690398c2a46e4320f1247f72cd4f) | 1.1.0 源码，commit `a58d0c886cde690398c2a46e4320f1247f72cd4f`，MIT | 已核对 `giniclust3/gini.py`。作者实现用密集表达、两次 LOWESS 校正 log(max) 趋势并按阈值选择。这里采用独立稀疏 Gini 及两次分箱趋势校正实现。具体差异见 DOC_VIEWS.md。 |
 | [scikit-learn](https://github.com/scikit-learn/scikit-learn/tree/1.5.2) | 1.5.2，BSD-3-Clause | 调用 [SparseRandomProjection](https://scikit-learn.org/stable/modules/generated/sklearn.random_projection.SparseRandomProjection.html) 和 [PolynomialCountSketch](https://scikit-learn.org/stable/modules/generated/sklearn.kernel_approximation.PolynomialCountSketch.html)。实际执行的版本由 wheel 和 snapshot 中的 packages 记录。 |
 | [igraph](https://github.com/igraph/python-igraph) | Python 0.11.8，GPL-2.0-or-later | core 使用实际 `community_leiden`。R 和 Python 后端分别记录图方法。 |
@@ -36,6 +37,14 @@ export R_LIBS_USER="$CONDA_PREFIX/local-R-library"
 mkdir -p "$R_LIBS_USER"
 Rscript --vanilla -e 'options(repos=c(CRAN="https://cloud.r-project.org")); remotes::install_version("SeuratObject",version="5.2.0",upgrade="never"); remotes::install_version("ellmer",version="0.5.2",upgrade="never"); remotes::install_version("ontologyIndex",version="2.12",upgrade="never"); remotes::install_version("openai",version="0.4.1",upgrade="never"); remotes::install_github("yrsong001/OntoAnno@ceda74c7d74af67a02093b07dd87623d846a59fe",upgrade="never",build_vignettes=FALSE)'
 Rscript --vanilla -e 'library(OntoAnno); print(packageDescription("OntoAnno")$RemoteSha)'
+```
+
+使用原版 GapClust 初筛时，在同一个 R 环境内执行以下命令。上游 `rflann` 需要 C++ 编译器和 GNU make。采用要求 C++14 的 RcppArmadillo 构建时，将 `CXX11STD = -std=gnu++14` 传入本次构建的 `R_MAKEVARS_USER`。快照的 `stages.gapclust.packages` 记录实际执行的版本。
+
+```bash
+Rscript --vanilla -e 'remotes::install_github("YeeJeremy/rflann@e0c06e72c8a7b7f4d812cf7d5ad1a09a094b4595", upgrade="never", build_vignettes=FALSE)'
+Rscript --vanilla -e 'remotes::install_github("fabotao/GapClust@bdec2ad21a8791b85315588d94e2e5537def146f", upgrade="never", build_vignettes=FALSE)'
+Rscript --vanilla -e 'library(GapClust); packageVersion("GapClust")'
 ```
 
 仅安装 CRAN 的同名未来版本无法满足固定 commit 校验。重启作业时保留私有 `R_LIBS_USER` 及 Rscript 的 PATH；也可配置 `prepare.rscript`、`annotation.rscript` 为私有解释器路径。依赖缺失可用 doctor 定位。

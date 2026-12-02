@@ -133,6 +133,8 @@ def export(ctrl, status, detail, policy, annotation_status):
                 status = "expansion_checked"
             elif cid in cited_parents:
                 status = "revised"
+            elif ctrl.routed and s.get_optional("SeedRoute", cid):
+                status = "reviewed"
             else:
                 status = "pending"
             yield {"task_id": "review/" + cid, "candidate_id": cid, "cell_set_hash": item["set_hash"], "status": status}
@@ -244,6 +246,10 @@ def export(ctrl, status, detail, policy, annotation_status):
                     summary["forced_choice"].update(ownership_policy=book["ownership_policy"],
                         ownership_changes=len(detail_record["ownership_changes"]))
                 book["membership_policy"] = summary["membership_policy"]
+                if "gap_method" in detail_record:
+                    book["gap_method"] = detail_record["gap_method"]
+                    book["pair_votes_sha256"] = fingerprint(detail_record["pair_votes"])
+                    summary["forced_choice"]["gap_method"] = book["gap_method"]
                 write_json(run / "forced_review_book.json", book)
                 summary["forced_choice"].update(parent_fallback_cells=len(detail_record["parent_fallbacks"]),
                     unclaimed_options=len(detail_record["unclaimed_reviews"]),
