@@ -78,13 +78,16 @@ def test_live_submission_reliable_and_uncertain_names(tmp_path, monkeypatch):
     assert all(r["group_id"].startswith("claim/") for r in rows)
 
 
-@pytest.mark.parametrize("extra_field", [None, "action", "metadata"], ids=["complete", "cached-action", "cached-metadata"])
-def test_review_unclaimed_across_routes_resumes_and_replays(tmp_path, monkeypatch, extra_field):
+@pytest.mark.parametrize("extra_field,gap_enabled", [(None, False), ("action", False), ("metadata", False), (None, True)],
+                         ids=["complete", "cached-action", "cached-metadata", "gap-boundaries"])
+def test_review_unclaimed_across_routes_resumes_and_replays(tmp_path, monkeypatch, extra_field, gap_enabled):
     from rarecell.forced_replay import replay
     from rarecell.config import RESOURCES, fingerprint
     from rarecell import run as runner
     cfg, snap, ann, _ = setup_input(tmp_path)
     cfg.update(routed_conflict_policy="single", potential_names=["A", "B"])
+    if gap_enabled:
+        cfg["routed_gap_evidence"] = True
     cfg["budget"]["max_agent_turns"] = 40
     monkeypatch.setattr("rarecell.run.verify_annotation", lambda *a, **k: [])
     phases = []
@@ -108,6 +111,10 @@ def test_review_unclaimed_across_routes_resumes_and_replays(tmp_path, monkeypatc
             result = {"labels":{n:dict(canonical=n, panels=[["G" if n=="A" else "U"]],
                                        lineage_family=n, broader_labels=[]) for n in ctx["labels"]}}
         elif phase == "unclaimed_evidence_review":
+            if gap_enabled:
+                for card in ctx["options"].values():
+                    assert card["gap_boundary"]["method"] == "rna_gap_boundary/1"
+                    assert set(card["gap_boundary"]["examples"]) == set(card["examples"])
             result = {"reviews":{k:dict(add="all" if card["label"]=="A" else ["c"],
                                         reason="Reviewed prior rule and outside hits") for k,card in ctx["options"].items()}}
             if extra_field and len(ctx["options"]) == 2:
@@ -120,13 +127,15 @@ def test_review_unclaimed_across_routes_resumes_and_replays(tmp_path, monkeypatc
         else:
             assert phase == "unclaimed_conflict_measured_review"
             assert all(v["shared"] == 1 for v in ctx["pairs"].values())
+            if gap_enabled:
+                assert all(len(v["gap_sides"]) == 2 and "0" in v["gap_cells"] for v in ctx["pairs"].values())
             result = {"rules": {k:dict(default="geometry") for k in ctx["pairs"]}}
         return json.dumps(result), {"api_calls":1,"total_tokens":20}
 
     monkeypatch.setattr(providers,"complete",reply)
     run=tmp_path/"run"
     # Pause after the accepted addition review and before arbitrating its shared cell.
-    cutoff = 13 if extra_field else 11
+    cutoff = 13 if extra_field or gap_enabled else 11
     with monkeypatch.context() as old:
         if extra_field:
             upgrade = read_json(RESOURCES / "routed_checkpoint_upgrade.json")

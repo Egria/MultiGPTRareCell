@@ -58,6 +58,22 @@ def test_resume_existing_checkpoint_and_evaluate(tmp_path):
     assert result["events"]
 
 
+def test_gap_controls_persist_independently(tmp_path):
+    queue = tmp_path / "queue"
+    jobs.initialize(queue)
+    dataset = generate(tmp_path / "data", 1009)
+    form = dict(kind="pipeline", mode="A3_routed", dataset=str(dataset), model="discovery-test",
+                annotation_model="annotation-test", gapclust="yes", routed_gap_evidence="no")
+    task = jobs.submit(queue, tmp_path, form)
+    settings = config(queue / task / "settings.yaml")
+    assert settings["prepare"]["gapclust"] is True and settings["routed_gap_evidence"] is False
+    form.pop("dataset")
+    form.update(kind="discover", snapshot=str(tmp_path), annotations=str(tmp_path), gapclust="", routed_gap_evidence="yes")
+    task = jobs.submit(queue, tmp_path, form)
+    settings = config(queue / task / "settings.yaml")
+    assert settings["routed_gap_evidence"] is True and settings["prepare"]["gapclust"] is False
+
+
 def test_http_restart_cancel_and_download(tmp_path):
     root = tmp_path / "tasks"
     with Dashboard(root, tmp_path, 0) as server:

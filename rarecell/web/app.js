@@ -217,6 +217,8 @@ function updateForm() {
   }
   const needsDataset = kind === "prepare" || (full && $("start").value === "dataset");
   field("dataset-field", needsDataset, true);
+  field("gapclust-field", needsDataset);
+  field("gap-evidence-field", (full || kind === "discover") && mode === "A3_routed");
   field("imported-field", needsDataset && $("imported-view").options.length > 1);
   field(
     "snapshot-field",

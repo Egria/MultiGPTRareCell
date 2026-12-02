@@ -74,6 +74,7 @@ class Dataset:
     cells: list
     genes: list
     info: dict
+    linear_input: object = None
 
     @property
     def cell_ids(self):
@@ -111,7 +112,7 @@ def combine_duplicate_entries(a):
     return a
 
 
-def read_dataset(path, target_sum=10000.0):
+def read_dataset(path, target_sum=10000.0, *, retain_linear=False):
     path = Path(path).resolve()
     if path.is_dir():
         path = path / "dataset.yaml"
@@ -155,4 +156,5 @@ def read_dataset(path, target_sum=10000.0):
         x.data /= np.repeat(totals, np.diff(x.indptr))
         np.log1p(x.data * target_sum, out=x.data)
     return Dataset(raw, x, [cells[i] for i in ci], [genes[i] for i in gi],
-                   {k: spec[k] for k in ("layer", "species", "tissue")})
+                   {k: spec[k] for k in ("layer", "species", "tissue")},
+                   a if retain_linear and spec["layer"] == "linear_expression" else None)

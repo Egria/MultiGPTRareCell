@@ -1,6 +1,6 @@
 # OntoAnno marker panels and Cell Ontology seed pools
 
-Each distinct Seurat HVG group and each proposed singleton seed gets one global marker panel by default. The contrast compares mean log-normalized expression inside the candidate with the mean across all other cells. Up to ten distinct symbols with the largest positive differences enter the panel (`annotation.top_genes`). OntoAnno receives them once, in a reproducible shuffled order with equal weight. The annotation directory records the effects, detection fractions, original response, CL mapping and any failure or reason for an empty panel.
+Each distinct Seurat HVG group, singleton seed and optional native GapClust group gets one global marker panel by default. The contrast compares mean log-normalized expression inside the candidate with the mean across all other cells. Up to ten distinct symbols with the largest positive differences enter the panel (`annotation.top_genes`). OntoAnno receives them once, in a reproducible shuffled order with equal weight. Exact membership matches share a panel and retain their nomination sources, including `gapclust_refs`. The annotation directory records the effects, detection fractions, original response, CL mapping and any failure or reason for an empty panel.
 
 To use a frozen snapshot and reuse the matching global batches of a completed dual-background annotation run:
 

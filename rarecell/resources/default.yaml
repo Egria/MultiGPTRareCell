@@ -20,6 +20,8 @@ prepare:
   scale_max_bytes: 536870912
   rscript: Rscript
   r_timeout: 7200
+  gapclust: false
+  gapclust_k: 200
 search:
   neighbor_k: 32
   background_size: 24

@@ -139,6 +139,10 @@
           <label id="seed-review-field" hidden>单细胞种子调查<select name="exhaustive_seed_review">
             <option value="">沿用配置</option><option value="yes">强制逐种子调查并写明判断</option>
             <option value="no">按优先级调查</option></select></label>
+          <label id="gapclust-field" hidden>GapClust 稀有群初筛
+            <select name="gapclust"><option value="">沿用配置</option><option value="yes">加入候选池</option><option value="no">关闭</option></select></label>
+          <label id="gap-evidence-field" hidden>边界与争议细胞的近邻步长证据
+            <select name="routed_gap_evidence"><option value="">沿用配置</option><option value="yes">启用</option><option value="no">关闭</option></select></label>
           <label id="conflict-policy-field" hidden>争议细胞裁决
             <select name="routed_conflict_policy">
               <option value="">沿用配置（默认强制单选）</option>

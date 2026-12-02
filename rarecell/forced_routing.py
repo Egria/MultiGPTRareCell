@@ -9,6 +9,7 @@ from .routed import label, response
 from .review_recovery import VALIDATION_ERRORS, conservative_relations, is_rejected, rejected_reply, review_rows
 from .rule_search import ExpressionSearch
 from .lineage_review import relationships
+from .gap_boundary import METHOD as GAP_METHOD, exclusive_cores
 from .unclaimed_review import measured_rules, review_options
 from .single_choice import apply_direct_votes, build_groups, choose, measure, validate_panels, validate_proposal, validate_rulings
 
@@ -113,15 +114,25 @@ def adjudicate(ctrl, claims, ask, queries=(), version=2, *, ask_many=None, direc
         specs = repaired(answer)
     groups = build_groups(claims, quality, specs, ids)
     expr = ExpressionSearch(ctrl)
+    gap = expr.gap if expr.gap_enabled else None
+    cores = exclusive_cores(groups, len(cells)) if gap is not None else None
+    if gap is not None:
+        for group in groups:
+            group["gap_nomination_refs"] = sorted({ref for cid in group["parents"]
+                                                   for ref in indexed[cid].get("gap_nomination_refs", [])})
     def rule_prompt(batch):
         panel_names = sorted({c[k] for c in batch.values() for k in ("left", "right")})
         return dict(tissue, phase="conflict_measured_review", panels={n: specs[n] for n in panel_names}, pairs=batch,
                     instruction='Freeze one decision rule per pair. pair_specific_panels in a measurement supersede the default class panels. Profiles encode left/right integer masks of positive panels, with panel 1 as bit 1. Each profile lists [cell count, unilateral support (1 left,-1 right,0 both/neither), median left and right panel scores]. Each small pair additionally gives every cell index, mask and both score vectors. Scores are log1p sums of normalized linear expression. Positive means detected and above the opposing P95. If the opposing flank is empty we use leave-one-out shared references. One sufficiently supported side wins; for other cases specify a default, or override an exact profile or displayed cell. Consider specificity, reference size and competing expression. Return {"rules":{pair_key:{"default":"geometry","profiles":{},"cells":{}}}}. Allowed choices left, right, geometry. Geometry requests anonymous expression proximity as the forced deciding vote.')
+    gap_inputs = {"gap": gap, "cores": cores} if gap is not None else {}
     def resolve(active, focus=None):
-        pairs, cards = measure(expr.rows, cells, expr.index, active, specs, focus)
+        pairs, cards = measure(expr.rows, cells, expr.index, active, specs, focus, **gap_inputs)
         rules = {}
         def context(batch):
             data = rule_prompt(batch)
+            if gap is not None:
+                data["instruction"] += (" Gap states use exclusive cores. Both inside, both outside, or an uncertain side give no preference. "
+                                        "Use geometry for a structural-only decision. A gap used for nomination is the same evidence family.")
             if focus is not None:
                 data["phase"] = "unclaimed_conflict_measured_review"
             return data
@@ -137,7 +148,7 @@ def adjudicate(ctrl, claims, ask, queries=(), version=2, *, ask_many=None, direc
     owners, votes, ties, cards, rules, fallbacks = resolve(groups)
     extra = {}
     if version == 2:
-        approvals, decisions = review_options(expr, groups, claims, queries, owners, review_batches, limit)
+        approvals, decisions = review_options(expr, groups, claims, queries, owners, review_batches, limit, **gap_inputs)
         counts = Counter(c for members in approvals.values() for c in members)
         for gid, members in approvals.items():
             owners.update((c, gid) for c in members if counts[c] == 1)
@@ -169,6 +180,8 @@ def adjudicate(ctrl, claims, ask, queries=(), version=2, *, ask_many=None, direc
                          "n_nominated": len(g["members"]), "members": sorted(by_group[g["id"]])} for g in groups])
     if recoveries:
         result["review_recoveries"] = recoveries
+    if gap is not None:
+        result["gap_method"] = GAP_METHOD
     if direct_votes:
         apply_direct_votes(result)
     return result

@@ -1,6 +1,6 @@
 """Measured expression boundaries for independent named and anchored discovery sessions."""
 
-from functools import lru_cache
+from functools import cached_property, lru_cache
 import math
 
 import numpy as np
@@ -22,6 +22,7 @@ def positive_otsu(x):
 class ExpressionSearch:
     def __init__(self, ctrl):
         self.snapshot = ctrl.snapshot
+        self.gap_enabled = getattr(ctrl, "cfg", {}).get("routed_gap_evidence", False)
         self._raw = None
         self.nb_fits = {}
         self.cells = np.asarray(ctrl.cells)
@@ -38,6 +39,9 @@ class ExpressionSearch:
             if sym:
                 aliases[sym] = None if sym in aliases else i
         self.index.update({s: i for s, i in aliases.items() if s not in self.index and i is not None})
+        if self.gap_enabled:
+            self.gap_genes = [row["symbol"] if self.index.get(row.get("symbol")) == i else self.names[i]
+                              for i, row in enumerate(ctrl.genes)]
         self.totals = np.asarray(self.rows.sum(axis=0)).ravel()
         self.detected = np.diff(self.cols.indptr)
         self.column = lru_cache(maxsize=32)(self._column)
@@ -122,7 +126,24 @@ class ExpressionSearch:
                 result.update(self.fitted_states(child))
         return result
 
-    def measure(self, request, scopes):
+    @cached_property
+    def gap(self):
+        from .gap_boundary import GapBoundary
+        return GapBoundary(self.rows, self.cells, self.gap_genes)
+
+    def boundary(self, mask, scopes, core_rule=None, nomination_refs=()):
+        if core_rule is not None:
+            core, origin = self.mask(core_rule, scopes), "explicit_core_rule"
+        elif "seed" in scopes:
+            core, origin = np.isin(self.cells, scopes["seed"]), "frozen_anchor"
+        else:
+            core, origin = mask, "provisional_expression_group"
+        core = core & mask
+        proposed = mask & ~core if origin != "provisional_expression_group" else mask
+        card, _ = self.gap.assess(np.flatnonzero(core), np.flatnonzero(proposed), nomination_refs)
+        return dict(card, core_source=origin)
+
+    def measure(self, request, scopes, nomination_refs=()):
         op = request["action"]
         genes = request.get("genes", [])
         if not isinstance(genes, list) or len(genes) > 64 or not all(isinstance(g, str) for g in genes):
@@ -153,6 +174,8 @@ class ExpressionSearch:
             for rule in rules:
                 mask = self.mask(rule, scopes)
                 row = {"n": int(mask.sum()), "genes": {}}
+                if self.gap_enabled:
+                    row["gap_boundary"] = self.boundary(mask, scopes, nomination_refs=nomination_refs)
                 for g in genes:
                     if g not in self.index:
                         row["genes"][g] = "missing"
@@ -171,8 +194,13 @@ class ExpressionSearch:
                 rows.append(row)
             return {"views": rows}
         mask = self.mask(request["rule"], scopes)
+        if op == "gap_boundary" and self.gap_enabled:
+            return self.boundary(mask, scopes, request.get("core_rule"), nomination_refs)
         if op == "freeze":
-            return {"members": self.cells[mask].tolist()}
+            result = {"members": self.cells[mask].tolist()}
+            if self.gap_enabled:
+                result["gap_boundary"] = self.boundary(mask, scopes, nomination_refs=nomination_refs)
+            return result
         if op != "markers":
             raise ValueError("Unknown scientific action")
         n, outside = int(mask.sum()), int((~mask).sum())

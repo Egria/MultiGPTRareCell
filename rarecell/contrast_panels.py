@@ -1,4 +1,4 @@
-"""Paired positive RNA marker panels for frozen Seurat groups and singleton seeds."""
+"""Positive RNA marker panels for frozen groups and singleton seeds."""
 import csv
 import re
 from collections import Counter, defaultdict
@@ -80,7 +80,7 @@ def positive_markers(genes, indices, inside, outside, detected_in, detected_out,
     return selected
 
 
-def panels(snapshot, manifest, settings):
+def panels(snapshot, manifest, settings, *, only_gap=False):
     seeds = {s["candidate_id"]: s for s in read_lines(snapshot / 'seeds.jsonl')} if settings.get('include_singletons') else {}
     cell_ids = [row['cell_id'] for row in _table(snapshot / 'cells.tsv')]
     index = {c: i for i, c in enumerate(cell_ids)}
@@ -95,7 +95,8 @@ def panels(snapshot, manifest, settings):
         seed = seeds.pop(cid, None)
         partitions = [{k: s[k] for k in ('partition_id', 'resolution')} for s in row['sources']
                       if s['kind'] == 'partition' and s.get('view') == 'V_HVG']
-        if not (seed or partitions):
+        gap_sources = [s for s in row['sources'] if s['kind'] == 'gapclust']
+        if (only_gap and not gap_sources) or not (seed or partitions or gap_sources):
             continue
         members = row['members']
         if seed and members != [seed['cell_id']]:
@@ -113,6 +114,8 @@ def panels(snapshot, manifest, settings):
                       resolution=partitions[0]['resolution'] if partitions else None, marker_source=SOURCE)
         if seed:
             common['seed_id'] = seed['id']
+        if gap_sources:
+            common['gapclust_refs'] = sorted(s['evidence_ref'] for s in gap_sources)
         bg = row.get('marker_background', {})
         if neighbours is None:
             local, rule = None, None
@@ -136,7 +139,7 @@ def panels(snapshot, manifest, settings):
                 reference = x[local][:, ix]
                 bg_sum, bg_count = np.asarray(reference.sum(axis=0)).ravel(), reference.getnnz(axis=0)
             markers = positive_markers(genes, ix, sums / len(fg), bg_sum / n, counts / len(fg), bg_count / n,
-                                settings['top_genes']) if n and len(ix) else []
+                                min(10, settings['top_genes']) if gap_sources else settings['top_genes']) if n and len(ix) else []
             # A deterministic permutation keeps ranks out of the annotation prompt and cache resumable.
             symbols = sorted((m['symbol'] for m in markers), key=lambda g: fingerprint([cid, g]))
             panel = dict(common, background_type=scope, background_rule=bg_rule, background_hash=bg_hash,
@@ -148,9 +151,9 @@ def panels(snapshot, manifest, settings):
         raise ValueError('singleton seed missing from frozen candidates')
 
 
-def jobs(snapshot, manifest, settings, head):
+def jobs(snapshot, manifest, settings, head, *, only_gap=False):
     batches, skipped = defaultdict(list), []
-    for panel in panels(snapshot, manifest, settings):
+    for panel in panels(snapshot, manifest, settings, only_gap=only_gap):
         if not panel['genes']:
             skipped.append(dict(panel, status='not_annotatable'))
             continue
